@@ -1906,11 +1906,13 @@
   // ───────────────────────── 圖根點清查（QGIS／資料庫 n_kc_ctl、kc_ct2 匯出）─────────────────────────
   var SURVEY_CLS = { ok: '有效', param: '轉換參數點（有效）', plan: '預計作為轉換參數點', unknown: '狀態未知', lost: '已回報找不到（失效）', none: '未清查' };
   function surveyClass(state, isPic) {
+    // 代碼（資料庫原值）或 QGIS 匯出時的顯示文字都認得
     var st = String(state == null ? '' : state).trim();
-    if (/^[xX]$/.test(st)) return 'lost';
-    if (st === '?') return 'unknown';
-    if (st === '1') return 'plan';
-    if (st === '0') return /^(true|t|1|y|yes)$/i.test(String(isPic == null ? '' : isPic).trim()) ? 'param' : 'ok';
+    var pic = /^(true|t|1|y|yes|真|是)$/i.test(String(isPic == null ? '' : isPic).trim());
+    if (/^[xX]$/.test(st) || /遺失|毀損|找不到|失效/.test(st)) return 'lost';
+    if (st === '1' || /預計/.test(st)) return 'plan';
+    if (st === '0' || /良好|有效|正常/.test(st)) return pic ? 'param' : 'ok';
+    if (st === '?' || /未知/.test(st)) return 'unknown';
     return 'unknown';
   }
   function csvSplit(l) {
@@ -1975,7 +1977,8 @@
         return ds.length ? Math.min.apply(null, ds) : null;
       };
       var best = cs.map(function (c) { return { c: c, d: dist(c) }; }).sort(function (a, b) { return (a.d == null ? 1e12 : a.d) - (b.d == null ? 1e12 : b.d); })[0];
-      if (cs.length > 1 && best.d != null && best.d > 5) { far.push(r.name + '（最近 ' + fmtDist(best.d) + '）'); return; }
+      // 同名不同點很多（大份 CTL 好幾段共用）：坐標差 5 公尺以上就不算同一點
+      if (best.d != null && best.d > (cs.length > 1 ? 5 : 50)) { far.push(r.name + '（最近 ' + fmtDist(best.d) + '）'); return; }
       if (best.d != null && best.d > 5) far.push(r.name + '（坐標差 ' + fmtDist(best.d) + '，仍用點名對上）');
       var prev = res[best.c.id];
       if (prev && prev.time > r.time) return;

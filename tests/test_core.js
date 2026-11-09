@@ -239,6 +239,7 @@ function dbf(fields, rows) {
 {
   const rows = Core.parseCtlSurvey('ptn,realy,realx,corsys,lv,97y,97x,ps,state,ispic,timestamp\nHL1,2700000.000,215000.000,67,0,,,好,0,true,2025\nHL1,2600000,215000,67,0,,,,x,,2024\nhl2,,,,,2700100.00,215900.00,,x,,\nNO9,1,2,,,,,,?,,\n');
   assert.deepStrictEqual(rows.map(r => r.cls), ['param', 'lost', 'lost', 'unknown']);
+  assert.deepStrictEqual(Core.parseCtlSurvey('ptn,realy,realx,state,ispic\nA1,2700000,215000,良好,真\nA2,2700000,215000,遺失或毀損,假\nA3,2700000,215000,未知,假\nA4,2700000,215000,預計作為轉換參數點,假\n').map(r => r.cls), ['param', 'lost', 'unknown', 'plan']);
   const ctl = [{ id: 'a', name: 'HL1', y: 2699800, x: 215828, raw: [[2700000, 215000]] }, { id: 'b', name: 'HL2', y: 2700100.01, x: 215900 }];
   const m = Core.matchCtlSurvey(ctl, rows);
   assert.strictEqual(m.byId.a.cls, 'param'); assert.strictEqual(m.byId.b.cls, 'lost'); assert.deepStrictEqual(m.unmatched, ['NO9']);

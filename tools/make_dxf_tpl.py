@@ -2,7 +2,7 @@
 """產生分割圖 DXF2007 的空白樣板 → nas/dxf2007.js（共作平台輸出分割圖用）
 
 樣板照內網系統吃得下的「分割圖.dxf」設定：AC1021、UTF-8、$DWGCODEPAGE ANSI_950、$INSUNITS 4、
-只有一個圖層「邊界線」（顏色 6），群組碼前面補空白（跟 AutoCAD 存出來的一樣），換行 CRLF。
+線都放在圖層「0」（內網系統要求），群組碼前面補空白（跟 AutoCAD 存出來的一樣），換行 CRLF。
 ENTITIES 留空，由 core.js 的 writeDxf2007 填進 LINE／ARC 並更新 $HANDSEED。
 
 執行：pip install ezdxf && python tools/make_dxf_tpl.py
@@ -18,7 +18,6 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 def main():
     doc = ezdxf.new('R2007', setup=False)
-    doc.layers.add('邊界線', color=6)
     doc.header['$DWGCODEPAGE'] = 'ANSI_950'
     doc.header['$INSUNITS'] = 4
     doc.header['$MEASUREMENT'] = 1

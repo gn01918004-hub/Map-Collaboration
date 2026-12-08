@@ -2429,13 +2429,13 @@
     return s.indexOf('.') < 0 ? s + '.0' : s;
   }
   /**
-   * 輸出 DXF2007（內網系統吃的格式）：一個圖層、只有 LINE 和 ARC（CIRCLE 拆成兩個半圓 ARC）。
+   * 輸出 DXF2007（內網系統吃的格式）：全部放在 0 圖層、只有 LINE 和 ARC（CIRCLE 拆成兩個半圓 ARC）。
    * tpl = nas/dxf2007.js 的樣板；回傳字串（存檔時用 UTF-8、CRLF）
    */
   function writeDxf2007(segs, tpl, layer) {
     tpl = tpl || (typeof self !== 'undefined' && self.DXF2007_TPL) || null;
     if (!tpl) throw new Error('缺 DXF2007 樣板');
-    layer = layer || '邊界線';
+    layer = layer || '0';   // 內網系統要放在 0 圖層
     var h = tpl.seed, ms = tpl.ms, out = [], nL = 0, nA = 0;
     var pair = function (c, v) { out.push((c < 10 ? '  ' : c < 100 ? ' ' : '') + c + '\r\n' + v + '\r\n'); };
     var head = function (type, sub) { pair(0, type); pair(5, (h++).toString(16).toUpperCase()); pair(330, ms); pair(100, 'AcDbEntity'); pair(8, layer); pair(100, sub); };

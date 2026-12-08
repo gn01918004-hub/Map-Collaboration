@@ -294,7 +294,7 @@ function dbf(fields, rows) {
   assert.strictEqual(w.lines, 2); assert.strictEqual(w.arcs, 4);
   assert.ok(w.text.indexOf('\r\n') > 0 && w.text.indexOf('AC1021') > 0 && w.text.indexOf('ANSI_950') > 0);
   const rr = Core.parseDxf(w.text);
-  assert.deepStrictEqual(Object.keys(rr.layers), ['邊界線']); assert.strictEqual(rr.segs.length, 6);
+  assert.deepStrictEqual(Object.keys(rr.layers), ['0']); assert.ok(rr.segs.every(s => s.layer === '0')); assert.strictEqual(rr.segs.length, 6);
   assert.deepStrictEqual(rr.segs[1].c, [223520, 2712500]); assert.strictEqual(rr.segs[1].r, 10);
   const seed = /\$HANDSEED\r\n  5\r\n([0-9A-F]+)/.exec(w.text)[1]; assert.strictEqual(parseInt(seed, 16), T.seed + 6);
   // DWG、經緯度反算

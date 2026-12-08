@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
-"""把共用資料夾版打包成一個 HTML 檔：dist/地籍共作平台.html（Leaflet、程式、段名全部包進去）
+"""把共用資料夾版打包成一個 HTML 檔：dist/CadastralCowork.html（Leaflet、程式、段名全部包進去）
 
 執行：python tools/build_nas.py
 """
 import json
+import re
 import os
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -32,10 +33,15 @@ def main():
     html = html.replace('<!--CSS-->', '<style>\n' + css + '\n</style>')
     html = html.replace('<!--JS-->', '\n'.join('<script>\n' + s + '\n</script>' for s in scripts))
     os.makedirs(os.path.join(ROOT, 'dist'), exist_ok=True)
-    out = os.path.join(ROOT, 'dist', '地籍共作平台.html')
+    ver = re.search(r"APP_VERSION = '([^']+)'", read('nas', 'app.js')).group(1)
+    html = html.replace('<!--VERSION-->', '<meta name="version" content="%s">' % ver)
+    out = os.path.join(ROOT, 'dist', 'CadastralCowork.html')
+    old = os.path.join(ROOT, 'dist', '地籍共作平台.html')
+    if os.path.exists(old):
+        os.remove(old)
     with open(out, 'w', encoding='utf-8', newline='\n') as f:
         f.write(html)
-    print('已產生', out, '%.0f KB' % (os.path.getsize(out) / 1024))
+    print('已產生', out, '版本', ver, '%.0f KB' % (os.path.getsize(out) / 1024))
 
 
 if __name__ == '__main__':

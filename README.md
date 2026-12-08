@@ -7,7 +7,8 @@
 
 ## 一、架設（管理者做一次就好）
 
-1. 下載 **`dist/地籍共作平台.html`**（就這一個檔），放到 `\\Kcland-nas\kc外網共用\二課`。
+1. 下載 **`dist/CadastralCowork.html`**（就這一個檔），放到 `\\Kcland-nas\kc外網共用\二課`。
+   永遠是最新版的下載連結：<https://raw.githubusercontent.com/gn01918004-hub/Map-Collaboration/HEAD/dist/CadastralCowork.html>（瀏覽器會直接顯示程式碼，請在連結上按右鍵「另存連結」）。版本號寫在程式裡：⚙ 管理最上面「平台版本」，或檔案裡的 `<meta name="version">`。
 2. 用 **Edge**（或 Chrome）打開它 → 按「📂 選共用資料夾」→ 選 `二課` → 瀏覽器問「允許編輯」按**允許**。
    - 平台會在裡面建一個 **`地籍共作平台資料`** 資料夾，所有資料都放這裡。
 3. 第一次會跳到 **⚙ 管理**：按 **更新數值地籍圖 → 選 zip**（或選資料夾），選 `115-11-01數值.zip`。
@@ -22,7 +23,7 @@
 
 ```
 二課\
-  地籍共作平台.html               ← 大家打開這個
+  CadastralCowork.html            ← 大家打開這個
   地籍共作平台資料\
     設定.json                     67 段清單、廢段、容許差、自訂段名
     底圖\目前.json                 現在用哪一版底圖
@@ -253,7 +254,7 @@ BE20    2697345.532219817.771
 
 ## 八、改版
 
-有新版的 `地籍共作平台.html` 時，**直接覆蓋共用資料夾裡的舊檔就好**，不用額外設定：
+有新版的 `CadastralCowork.html` 時，**直接覆蓋共用資料夾裡的舊檔就好**，不用額外設定：
 
 - 資料都在 `地籍共作平台資料` 資料夾裡，跟 HTML 檔是分開的，覆蓋 HTML 不會動到資料。
 - 新版會讀得懂舊版存的資料（舊的上傳沒有案件種類、地號，照樣顯示）。
@@ -265,13 +266,13 @@ BE20    2697345.532219817.771
 ```
 node tests/test_core.js                 # 共用資料夾版核心測試
 python -m unittest discover tests       # Python 版測試
-python tools/build_nas.py               # 打包成 dist/地籍共作平台.html
+python tools/build_nas.py               # 打包成 dist/CadastralCowork.html
 ```
 
 - `nas/core.js`：所有檔案格式讀取、67→97、圖根點整理、底圖建立（瀏覽器與 Node 都能跑；跟 Python 版用真實資料比對過，結果一致）
 - `nas/store.js`：讀寫共用資料夾（File System Access API）
 - `nas/app.js`、`nas/index.html`、`nas/style.css`：畫面
-- `dist/地籍共作平台.html`：打包好的單一檔案（Leaflet、段名都包在裡面）
+- `dist/CadastralCowork.html`：打包好的單一檔案（舊名「地籍共作平台.html」，換新檔後舊檔可以刪掉）（Leaflet、段名都包在裡面）
 - `tools/共用資料夾測試.html`：測試瀏覽器能不能讀寫共用資料夾
 
 ### 另一種用法：伺服器版（`server/`）

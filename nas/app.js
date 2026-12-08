@@ -1,7 +1,7 @@
 /* 地籍共作平台（共用資料夾版）— 畫面。資料讀寫交給 store.js 的 Local.api（不用伺服器） */
 (function () {
   'use strict';
-  var APP_VERSION = '115.11.07-5';   // 改版時更新；直接覆蓋 HTML 檔就好，共用資料夾裡的資料不用動
+  var APP_VERSION = '115.12.08-1';   // 改版時更新；直接覆蓋 HTML 檔就好，共用資料夾裡的資料不用動
   var $ = function (id) { return document.getElementById(id); };
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
   function f3(v) { return v == null ? '' : Number(v).toFixed(3); }
@@ -20,6 +20,7 @@
   // ───────────────────────── 地圖 ─────────────────────────
   var map = L.map('map', { preferCanvas: true, zoomControl: true, maxZoom: 22 }).setView([24.43, 120.69], 13);
   var renderer = L.canvas({ padding: 0.3 });
+  if (window.__TEST__) window.__map = map;   // 自動測試用
   var BASES = {
     emap: L.tileLayer('https://wmts.nlsc.gov.tw/wmts/EMAP/default/GoogleMapsCompatible/{z}/{y}/{x}', { maxNativeZoom: 19, maxZoom: 22, attribution: '國土測繪中心' }),
     photo: L.tileLayer('https://wmts.nlsc.gov.tw/wmts/PHOTO2/default/GoogleMapsCompatible/{z}/{y}/{x}', { maxNativeZoom: 19, maxZoom: 22, attribution: '國土測繪中心' }),
@@ -909,6 +910,227 @@
         (r.lost && r.lost.length ? '<div class="small">清查回報找不到、沒放進去的圖根點：' + esc(r.lost.join('、')) + '</div>' : '');
     }).catch(function (e) { busy(false); toast(e.message, 8000); });
   };
+  // ── 分割套疊 ──
+  map.createPane('splitPane'); map.getPane('splitPane').style.zIndex = 450; map.getPane('splitPane').style.pointerEvents = 'none';
+  var spRenderer = L.svg({ pane: 'splitPane', padding: 0.3 }), spLayer = L.layerGroup().addTo(map), spMarks = L.layerGroup().addTo(map);
+  var SP = null;
+  function spId(p) { return p; }
+  /** 圖上一段線 → 經緯度折線（弧每 2 度取一點） */
+  function spLL(s, f) {
+    var pts;
+    if (s.t === 'L') pts = [s.a, s.b];
+    else {
+      var a0 = s.t === 'C' ? 0 : s.a0, sw = s.t === 'C' ? 360 : ((s.a1 - s.a0) % 360 + 360) % 360 || 360, n = Math.max(4, Math.ceil(sw / 2));
+      pts = []; for (var i = 0; i <= n; i++) { var a = (a0 + sw * i / n) * Math.PI / 180; pts.push([s.c[0] + s.r * Math.cos(a), s.c[1] + s.r * Math.sin(a)]); }
+    }
+    return pts.map(function (p) { var q = f(p); return Core.tm2ToLatLng(q[1], q[0]); });
+  }
+  function spMid(s) { if (s.t === 'L') return [(s.a[0] + s.b[0]) / 2, (s.a[1] + s.b[1]) / 2]; var a = s.t === 'C' ? 0 : (s.a0 + (((s.a1 - s.a0) % 360 + 360) % 360) / 2) * Math.PI / 180; return [s.c[0] + s.r * Math.cos(a), s.c[1] + s.r * Math.sin(a)]; }
+  function spTo97() { return SP.an ? SP.an.to97 : spId; }
+  /** 目前放好的線（來源坐標系統，已平移／旋轉）；sel=true 只要打勾圖層 */
+  function spPlaced(sel) {
+    var f = Core.placeFn(SP.place), segs = SP.segs.filter(function (s) { return !sel || SP.on[s.layer]; });
+    return Core.mapSegs(segs, f);
+  }
+  function spFinal() { return Core.dxfDedupe(spPlaced(true).filter(function (s) { return !SP.off[s.id]; })); }
+  function spDraw() {
+    spLayer.clearLayers();
+    if (!SP) return;
+    var f = spTo97(), ctx = [];
+    spPlaced(false).forEach(function (s) {
+      if (!SP.on[s.layer]) { ctx.push(spLL(s, f)); return; }
+      var off = !!SP.off[s.id];
+      L.polyline(spLL(s, f), { renderer: spRenderer, pane: 'splitPane', color: off ? '#98a2b3' : '#e11d48', weight: off ? 2 : 3, dashArray: off ? '4 4' : null, opacity: 0.95 })
+        .on('click', function (e) {
+          if (SP.mode) return;
+          L.DomEvent.stop(e);
+          if (SP.off[s.id]) delete SP.off[s.id]; else SP.off[s.id] = true;
+          spDraw();
+        }).addTo(spLayer);
+    });
+    if (ctx.length) L.polyline(ctx, { renderer: spRenderer, pane: 'splitPane', color: '#667085', weight: 1, opacity: 0.6, interactive: false }).addTo(spLayer);
+    spSummary();
+  }
+  function spSummary() {
+    var d = spFinal(), nL = 0, nA = 0;
+    d.segs.forEach(function (s) { if (s.t === 'L') nL++; else if (s.t === 'A') nA++; else nA += 2; });
+    var off = Object.keys(SP.off).length;
+    $('spSum').innerHTML = '會輸出 <b>LINE ' + nL + '、ARC ' + nA + '</b>' + (d.dup ? '（重複的 ' + d.dup + ' 條只留一條）' : '') + (off ? '；手動去掉 ' + off + ' 條' : '') +
+      (SP.an ? '；坐標 <b>' + SP.an.out + '</b>' + (SP.an.toOut ? '（從 ' + SP.an.src + ' 換過去' + (SP.an.tname ? '，用 ' + esc(SP.an.tname) + ' 的轉換參數' : '') + '）' : '（照原圖坐標，不換）') : '');
+    var p = SP.place;
+    var sg = function (v) { v = Math.abs(v) < 0.0005 ? 0 : v; return (v >= 0 ? '+' : '') + v.toFixed(3); };
+    $('spShift').innerHTML = (p.dx || p.dy || p.rot) ? '目前平移：東 ' + sg(p.dx) + ' m、北 ' + sg(p.dy) + ' m' +
+      (p.rot ? '、旋轉 ' + (p.rot * 180 / Math.PI * 3600).toFixed(1) + '″' : '') : '沒有平移（照原圖坐標）';
+  }
+  function spInfo() {
+    var a = SP.an, d = SP.dxf, h = [];
+    h.push('DXF ' + esc(d.verName) + (d.cp ? '（' + esc(d.cp) + '）' : '') + '、' + Object.keys(d.layers).length + ' 個圖層、' + d.segs.length + ' 段線；' + esc(SP.frame.label));
+    if (a) {
+      h.push('坐標：<b>' + a.src + '</b>（' + esc(a.why) + '）' + (a.hits.hits ? '，對上的點中位差 ' + dist(a.hits.med) : ''));
+      h.push('位置：' + (a.area ? '<b>' + esc(a.area.name) + '</b>' : '不在任何已知的段裡') + ' → 輸出 <b>' + a.out + '</b>');
+      a.warn.forEach(function (w) { h.push('<span class="spwarn">⚠ ' + esc(w) + '</span>'); });
+      if (a.shift) { $('spSug').textContent = '套用建議平移（東 ' + (a.shift[0] >= 0 ? '+' : '') + a.shift[0].toFixed(3) + '、北 ' + (a.shift[1] >= 0 ? '+' : '') + a.shift[1].toFixed(3) + ' m）'; $('spSug').classList.remove('hidden'); }
+      else $('spSug').classList.add('hidden');
+    }
+    $('spInfo').innerHTML = h.map(function (x) { return '<div>' + x + '</div>'; }).join('');
+  }
+  function spLayers() {
+    var L2 = SP.dxf.layers, sug = SP.sug, names = Object.keys(L2).sort(function (a, b) { return (sug[b] ? 1 : 0) - (sug[a] ? 1 : 0) || (L2[b].n.L + L2[b].n.A + L2[b].n.C) - (L2[a].n.L + L2[a].n.A + L2[a].n.C); });
+    $('spLayers').innerHTML = names.map(function (n) {
+      var x = L2[n], g = [], o = Object.keys(x.other).map(function (k) { return k + ' ' + x.other[k]; });
+      if (x.n.L) g.push('線 ' + x.n.L); if (x.n.A) g.push('弧 ' + x.n.A); if (x.n.C) g.push('圓 ' + x.n.C);
+      var geo = g.length > 0;
+      return '<label><input type="checkbox" data-sl="' + esc(n) + '"' + (SP.on[n] ? ' checked' : '') + (geo ? '' : ' disabled') + '> <b>' + esc(n) + '</b>' +
+        (sug[n] ? ' <span class="sug">建議</span>' : '') + ' <span class="small">' + esc(g.concat(o).join('、') || '—') + '</span></label>';
+    }).join('');
+    Array.prototype.forEach.call($('spLayers').querySelectorAll('input[data-sl]'), function (cb) {
+      cb.onchange = function () { SP.on[cb.getAttribute('data-sl')] = cb.checked; spDraw(); };
+    });
+  }
+  function spSelPts() {   // 判斷坐標用全部圖層的端點：旁邊原有的地籍線最好對
+    var out = []; spPlaced(false).forEach(function (s) { Core.segPts(s).forEach(function (p) { out.push(p); }); });
+    return out;
+  }
+  function spAnalyze(fit) {
+    busy(true, '判斷坐標、找附近地籍…');
+    return api('/api/split/analyze', { pts: spSelPts(), datum: $('spDatum').value }).then(function (a) {
+      busy(false); SP.an = a; SP.anAt = [SP.place.dx, SP.place.dy];
+      spInfo(); spDraw(); if (fit) spFit();
+    }).catch(function (e) { busy(false); toast(e.message, 8000); });
+  }
+  function spFit() {
+    var f = spTo97(), b = L.latLngBounds([]);
+    spPlaced(true).forEach(function (s) { spLL(s, f).forEach(function (p) { b.extend(p); }); });
+    if (!b.isValid()) spPlaced(false).forEach(function (s) { spLL(s, f).forEach(function (p) { b.extend(p); }); });
+    if (b.isValid()) map.fitBounds(b, { padding: [30, 30], maxZoom: 20 });
+  }
+  function spMove(dx, dy) {
+    SP.place.dx += dx; SP.place.dy += dy; spDraw();
+    if (SP.anAt && Math.hypot(SP.place.dx - SP.anAt[0], SP.place.dy - SP.anAt[1]) > 30) spAnalyze(false);   // 移很遠：重新判斷在哪一段
+  }
+  function spLoad(file) {
+    busy(true, '讀 ' + file.name + '…');
+    file.arrayBuffer().then(function (buf) {
+      var u8 = new Uint8Array(buf), d = Core.parseDxf(u8);
+      if (!d.segs.length) throw new Error('這個檔裡沒有線（LINE、ARC、多段線）');
+      var fr = Core.dxfFrame(d.segs), segs = Core.mapSegs(d.segs, Core.frameFn(fr));
+      SP = { name: file.name, bytes: u8, dxf: d, frame: fr, segs: segs, sug: Core.dxfSuggest(d.layers), on: {}, off: {}, place: { dx: 0, dy: 0, rot: 0, px: 0, py: 0 }, mode: null };
+      Object.keys(SP.sug).forEach(function (n) { SP.on[n] = true; });
+      var xs = segs.map(function (s) { return Core.segPts(s)[0]; });
+      SP.place.px = xs.reduce(function (a, p) { return a + p[0]; }, 0) / xs.length; SP.place.py = xs.reduce(function (a, p) { return a + p[1]; }, 0) / xs.length;
+      if (fr.kind === 'local') {   // 局部坐標：先放到畫面中間，再用對位
+        var c = map.getCenter(), q = Core.latLngToTm2(c.lat, c.lng);
+        SP.place.dx = q[1] - SP.place.px; SP.place.dy = q[0] - SP.place.py; $('spDatum').value = 'TWD97';
+      }
+      $('spFile').textContent = '📄 ' + file.name; $('spBody').classList.remove('hidden');
+      $('spOutName').value = Core.baseName(file.name) + '_分割圖.dxf'; $('spOutMsg').textContent = ''; $('spAlignMsg').textContent = '';
+      spLayers(); busy(false);
+      return spAnalyze(true).then(function () { if (fr.kind === 'local') toast('這張圖不是 TM2 坐標，已先放在畫面中間，請用「對位」放到正確位置', 10000); });
+    }).catch(function (e) { busy(false); toast(e.message, 12000); });
+  }
+  $('spPick').onclick = function () { $('spInput').click(); };
+  $('spInput').onchange = function () { if (this.files[0]) spLoad(this.files[0]); this.value = ''; };
+  $('spDatum').onchange = function () { if (SP) spAnalyze(true); };
+  $('spPhoto').onclick = function () { $('baseLayer').value = 'photo'; setBase('photo'); };
+  $('spFit').onclick = function () { if (SP) spFit(); };
+  Array.prototype.forEach.call(document.querySelectorAll('[data-mv]'), function (b) {
+    b.onclick = function () { if (!SP) return; var v = b.getAttribute('data-mv').split(','), st = +$('spStep').value; spMove(+v[0] * st, +v[1] * st); };
+  });
+  $('spZero').onclick = function () { if (!SP) return; var local = SP.frame.kind === 'local'; if (local) return toast('局部坐標的圖不能歸零，請用對位'); SP.place.dx = SP.place.dy = SP.place.rot = 0; spDraw(); };
+  $('spSug').onclick = function () { if (SP && SP.an && SP.an.shift) { var s = SP.an.shift; SP.an.shift = null; $('spSug').classList.add('hidden'); spMove(s[0], s[1]); } };
+  $('spReset').onclick = function () { if (SP) { SP.off = {}; spDraw(); } };
+  $('spClose').onclick = function () { spMode(null); SP = null; spLayer.clearLayers(); spMarks.clearLayers(); $('spBody').classList.add('hidden'); $('spFile').textContent = ''; };
+  // 地圖上點：框選、對位
+  function mpp() { var c = map.getCenter(); return 156543.03392 * Math.cos(c.lat * Math.PI / 180) / Math.pow(2, map.getZoom()); }
+  function ll97(ll) { var q = Core.latLngToTm2(ll.lat, ll.lng); return [q[1], q[0]]; }
+  function spMode(m) {
+    if (!SP) return;
+    SP.mode = m; SP.pick = []; spMarks.clearLayers();
+    map.getContainer().classList.toggle('sp-pick', !!m);
+    ['spBoxKeep', 'spBoxDrop', 'spAlign'].forEach(function (id) { $(id).classList.remove('on'); });
+    if (m === 'keep') $('spBoxKeep').classList.add('on');
+    if (m === 'drop') $('spBoxDrop').classList.add('on');
+    if (m === 'align') { $('spAlign').classList.add('on'); $('spAlignMsg').innerHTML = '① 在地圖上點<b>圖上的一個點</b>（紅線端點會自動吸附）'; }
+    else if (m) $('spAlignMsg').textContent = '在地圖上點框的兩個角';
+    else if (!m) $('spAlignMsg').textContent = '';
+  }
+  $('spBoxKeep').onclick = function () { spMode(SP && SP.mode === 'keep' ? null : 'keep'); };
+  $('spBoxDrop').onclick = function () { spMode(SP && SP.mode === 'drop' ? null : 'drop'); };
+  $('spAlign').onclick = function () { spMode(SP && SP.mode === 'align' ? null : 'align'); };
+  function snap(p, cand, tol) {
+    var best = null, bd = tol;
+    cand.forEach(function (q) { var d = Math.hypot(q[0] - p[0], q[1] - p[1]); if (d < bd) { bd = d; best = q; } });
+    return best;
+  }
+  function spMark(p97, color) { L.circleMarker(Core.tm2ToLatLng(p97[1], p97[0]), { radius: 6, color: color, weight: 3, fill: false, interactive: false }).addTo(spMarks); }
+  map.on('click', function (e) {
+    if (!SP || !SP.mode) return;
+    setTimeout(function () { map.closePopup(); }, 0);
+    var p = ll97(e.latlng), f = spTo97(), tol = mpp() * 14;
+    if (SP.mode === 'keep' || SP.mode === 'drop') {
+      SP.pick.push(p); spMark(p, '#1f6feb');
+      if (SP.pick.length < 2) return;
+      var a = SP.pick[0], b = SP.pick[1], x0 = Math.min(a[0], b[0]), x1 = Math.max(a[0], b[0]), y0 = Math.min(a[1], b[1]), y1 = Math.max(a[1], b[1]), mode = SP.mode, n = 0;
+      spPlaced(true).forEach(function (s) {
+        var m = f(spMid(s)), inside = m[0] >= x0 && m[0] <= x1 && m[1] >= y0 && m[1] <= y1;
+        if (mode === 'keep' ? !inside : inside) { if (!SP.off[s.id]) n++; SP.off[s.id] = true; }
+      });
+      spMode(null); spDraw(); toast((mode === 'keep' ? '框外' : '框內') + '去掉 ' + n + ' 條');
+      return;
+    }
+    // 對位：圖上點 → 地籍點（1 組只平移；2 組再轉角度，不縮放）
+    var k = SP.pick.length;
+    if (k % 2 === 0) {
+      var vs = []; spPlaced(true).forEach(function (s) { Core.segPts(s).forEach(function (q) { vs.push(f(q)); }); });
+      var q = snap(p, vs, tol) || p; SP.pick.push(q); spMark(q, '#e11d48');
+      $('spAlignMsg').innerHTML = (k ? '④' : '②') + ' 再點它應該在的<b>地籍點</b>（界址點、圖解區折點會自動吸附）';
+      return;
+    }
+    var t = snap(p, (SP.an && SP.an.refs) || [], tol) || p; SP.pick.push(t); spMark(t, '#13834a');
+    var src = SP.pick[k - 1];
+    if (k === 1) {
+      spMove(t[0] - src[0], t[1] - src[1]);
+      $('spAlignMsg').innerHTML = '已平移 ' + dist(Math.hypot(t[0] - src[0], t[1] - src[1])) + '。要轉角度就再點第二組（③ 圖上點 → ④ 地籍點），不用就再按一次「對位」結束';
+    } else {
+      var A = SP.pick[1], B = src, Bt = t;
+      var th = Math.atan2(Bt[1] - A[1], Bt[0] - A[0]) - Math.atan2(B[1] - A[1], B[0] - A[0]);
+      var Q = SP.an ? SP.an.from97(A) : A, P = [SP.place.px, SP.place.py], c = Math.cos(th), s2 = Math.sin(th);
+      var v = [P[0] + SP.place.dx - Q[0], P[1] + SP.place.dy - Q[1]];
+      SP.place.dx = c * v[0] - s2 * v[1] + Q[0] - P[0]; SP.place.dy = s2 * v[0] + c * v[1] + Q[1] - P[1]; SP.place.rot += th;
+      var l1 = Math.hypot(B[0] - A[0], B[1] - A[1]), l2 = Math.hypot(Bt[0] - A[0], Bt[1] - A[1]);
+      spMode(null); spDraw();
+      $('spAlignMsg').innerHTML = '已旋轉 ' + (th * 180 / Math.PI * 3600).toFixed(1) + '″（不縮放）；兩點距離圖上 ' + l1.toFixed(3) + ' m、地籍 ' + l2.toFixed(3) + ' m，差 ' + dist(Math.abs(l2 - l1));
+    }
+  });
+  $('spOut').onclick = function () {
+    if (!SP || !SP.an) return;
+    var d = spFinal();
+    if (!d.segs.length) return toast('沒有要輸出的線，請勾圖層');
+    var segs = SP.an.toOut ? Core.mapSegs(d.segs, SP.an.toOut) : d.segs, w;
+    try { w = Core.writeDxf2007(segs, window.DXF2007_TPL); } catch (e) { return toast(e.message, 8000); }
+    var name = ($('spOutName').value.trim() || 'split.dxf').replace(/\.dxf$/i, '') + '.dxf';
+    Local.download(name, w.text, 'application/dxf');
+    var p = SP.place;
+    $('spOutMsg').innerHTML = '已下載 <b>' + esc(name) + '</b>：LINE ' + w.lines + '、ARC ' + w.arcs + '，坐標 ' + SP.an.out + '。';
+    api('/api/split/save', { srcName: SP.name, srcBytes: SP.bytes, outName: name, outText: w.text,
+      meta: { layers: Object.keys(SP.on).filter(function (n) { return SP.on[n]; }), off: Object.keys(SP.off).length, dup: d.dup, lines: w.lines, arcs: w.arcs,
+        src: SP.an.src, out: SP.an.out, area: SP.an.area ? SP.an.area.name : '', tsec: SP.an.tsec, frame: SP.frame.label, shift: [p.dx, p.dy, p.rot] } })
+      .then(function () { $('spOutMsg').innerHTML += '紀錄存在共用資料夾「分割套疊」。'; spHist(); })
+      .catch(function (e) { $('spOutMsg').innerHTML += '<span class="spwarn">（紀錄沒存成：' + esc(e.message) + '）</span>'; });
+  };
+  function spHist() {
+    api('/api/split/list').then(function (list) {
+      $('spList').innerHTML = list.length ? list.map(function (m) {
+        return '<div style="margin:6px 0">' + when(m.at / 1000) + '　' + esc(m.srcName) + ' → <b>' + esc(m.outName) + '</b>　' + esc(m.area || '') + '　' + esc(m.out) +
+          '　LINE ' + m.lines + '、ARC ' + m.arcs + ' <button class="ghost tiny" data-spget="' + esc(m.id) + '|' + esc(m.outName) + '">⬇ 輸出檔</button>' +
+          '<button class="ghost tiny" data-spget="' + esc(m.id) + '|' + esc(m.srcName) + '">⬇ 原檔</button></div>';
+      }).join('') : '還沒有紀錄';
+      Array.prototype.forEach.call($('spList').querySelectorAll('[data-spget]'), function (b) {
+        b.onclick = function () { var v = b.getAttribute('data-spget').split('|'); api('/api/split/get', { id: v[0], file: v.slice(1).join('|') }).catch(function (e) { toast(e.message); }); };
+      });
+    }).catch(function () { $('spList').textContent = '讀不到紀錄'; });
+  }
+  $('spHist').addEventListener('toggle', function () { if (this.open) spHist(); });
   var wb = { dir: null, files: [] };
   $('wbDir').onclick = function () {
     window.showDirectoryPicker({ id: 'resurvey', mode: 'readwrite' }).then(function (d) { wb.dir = d; $('wbDirName').textContent = '📁 ' + d.name; }).catch(function () {});

@@ -177,3 +177,13 @@ input:focus, select:focus, textarea:focus { border-color: var(--blue); outline: 
 .tag.圖解地號 { background: #8a5a00; }
 .sym.gpar { border: 2px dashed #8a5a00; background: rgba(138,90,0,.05); }
 .plbl.glbl { color: #8a5a00; font-style: italic; }
+/* 分割套疊 */
+.sph { margin: 12px 0 4px; font-size: 15px; }
+.splayers { max-height: 220px; overflow: auto; border: 1px solid #e4e7ec; border-radius: 8px; padding: 4px 8px; }
+.splayers label { display: flex; gap: 6px; align-items: baseline; margin: 3px 0; font-size: 14px; cursor: pointer; }
+.splayers label .small { color: #667085; }
+.splayers .sug { color: #13834a; font-size: 12px; }
+.sparrows button { min-width: 40px; }
+.spwarn { color: #b54708; }
+.leaflet-container.sp-pick { cursor: crosshair; }
+.ghost.on { border-color: #1f6feb; background: #eef4ff; }

@@ -21,6 +21,7 @@ def main():
     scripts = [
         read('web', 'vendor', 'leaflet', 'leaflet.js'),
         'window.DEFAULT_SECTION_NAMES = ' + json.dumps(names, ensure_ascii=False) + ';',
+        read('nas', 'dxf2007.js'),
         read('nas', 'core.js'),
         read('nas', 'store.js'),
         read('nas', 'app.js'),

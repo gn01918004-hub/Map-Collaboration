@@ -2183,6 +2183,277 @@
     return h;
   }
 
+  // ───────────────────────── 分割套疊：工程單位 DXF → 乾淨分割圖 DXF2007 ─────────────────────────
+  // 幾何一律用 DXF 的 [X=E, Y=N]；跟其他地方的 [y=N, x=E] 不同，進出 Transform 時要對調。
+  /** 經緯度 → TM2（121°、0.9999，GRS80）→ [N, E] */
+  function latLngToTm2(lat, lon) {
+    var a = 6378137.0, f = 1 / 298.257222101, e2 = f * (2 - f), ep2 = e2 / (1 - e2), k0 = 0.9999;
+    var p = lat * Math.PI / 180, l = (lon - 121) * Math.PI / 180, s = Math.sin(p), c = Math.cos(p), t = Math.tan(p);
+    var N = a / Math.sqrt(1 - e2 * s * s), T = t * t, C = ep2 * c * c, A = l * c, e4 = e2 * e2, e6 = e4 * e2;
+    var M = a * ((1 - e2 / 4 - 3 * e4 / 64 - 5 * e6 / 256) * p - (3 * e2 / 8 + 3 * e4 / 32 + 45 * e6 / 1024) * Math.sin(2 * p) +
+      (15 * e4 / 256 + 45 * e6 / 1024) * Math.sin(4 * p) - (35 * e6 / 3072) * Math.sin(6 * p));
+    var E = 250000 + k0 * N * (A + (1 - T + C) * Math.pow(A, 3) / 6 + (5 - 18 * T + T * T + 72 * C - 58 * ep2) * Math.pow(A, 5) / 120);
+    var Nn = k0 * (M + N * t * (A * A / 2 + (5 - T + 9 * C + 4 * C * C) * Math.pow(A, 4) / 24 + (61 - 58 * T + T * T + 600 * C - 330 * ep2) * Math.pow(A, 6) / 720));
+    return [Nn, E];
+  }
+  /** DXF 檔的文字：2007 以後是 UTF-8；以前看 $DWGCODEPAGE（台灣多半 ANSI_950 = Big5）；\U+XXXX 換回中文 */
+  function dxfText(u8) {
+    var ver = '', cp = '', t;
+    if (typeof u8 !== 'string') {
+      var head = '', n = Math.min(u8.length, 200000);
+      for (var i = 0; i < n; i++) head += String.fromCharCode(u8[i]);
+      if (/^AC10\d\d/.test(head)) throw new Error('這是 DWG 檔，瀏覽器讀不了。請先轉成 DXF：用 CAD「另存新檔」選 DXF，或用免費的 ODA File Converter（Output 選 ACAD2007 DXF）');
+      if (head.indexOf('AutoCAD Binary DXF') === 0) throw new Error('這是二進位 DXF，請用 CAD 另存成「文字 DXF（ASCII）」');
+      var mv = /\$ACADVER\s*\r?\n\s*1\s*\r?\n\s*(AC\d{4})/.exec(head), mc = /\$DWGCODEPAGE\s*\r?\n\s*3\s*\r?\n\s*(\S+)/.exec(head);
+      ver = mv ? mv[1] : ''; cp = mc ? mc[1].toUpperCase() : '';
+      if (u8.length >= 3 && u8[0] === 0xEF && u8[1] === 0xBB && u8[2] === 0xBF) u8 = u8.subarray(3);
+      if (ver >= 'AC1021') t = new TextDecoder('utf-8').decode(u8);
+      else if (cp === 'ANSI_936') { try { t = new TextDecoder('gbk').decode(u8); } catch (e) { t = decode(u8); } }
+      else t = decode(u8);   // UTF-8 讀得通就用，不然 Big5
+    } else t = u8;
+    if (!ver) { var m2 = /\$ACADVER\s*\r?\n\s*1\s*\r?\n\s*(AC\d{4})/.exec(t.slice(0, 200000)); ver = m2 ? m2[1] : ''; }
+    t = t.replace(/\\U\+([0-9A-Fa-f]{4})/g, function (m, h) { return String.fromCharCode(parseInt(h, 16)); });
+    return { text: t, ver: ver, cp: cp };
+  }
+  var DXF_VER = { AC1009: 'R12', AC1012: 'R13', AC1014: 'R14', AC1015: '2000', AC1018: '2004', AC1021: '2007', AC1024: '2010', AC1027: '2013', AC1032: '2018' };
+  function normDeg(a) { a %= 360; return a < 0 ? a + 360 : a; }
+  /** LWPOLYLINE 一段（p1→p2、凸度 b）→ LINE 或 ARC（ARC 一律逆時針） */
+  function bulgeSeg(p1, p2, b) {
+    var dx = p2[0] - p1[0], dy = p2[1] - p1[1], d = Math.sqrt(dx * dx + dy * dy);
+    if (!b || Math.abs(b) < 1e-9 || d < 1e-9) return { t: 'L', a: p1, b: p2 };
+    var s = d / 2, k = s * (1 - b * b) / (2 * b), mx = (p1[0] + p2[0]) / 2, my = (p1[1] + p2[1]) / 2;
+    var c = [mx - dy / d * k, my + dx / d * k], r = s * (1 + b * b) / (2 * Math.abs(b));
+    var a1 = Math.atan2(p1[1] - c[1], p1[0] - c[0]) * 180 / Math.PI, a2 = Math.atan2(p2[1] - c[1], p2[0] - c[0]) * 180 / Math.PI;
+    return b > 0 ? { t: 'A', c: c, r: r, a0: normDeg(a1), a1: normDeg(a2) } : { t: 'A', c: c, r: r, a0: normDeg(a2), a1: normDeg(a1) };
+  }
+  function arcPt(s, deg) { var a = deg * Math.PI / 180; return [s.c[0] + s.r * Math.cos(a), s.c[1] + s.r * Math.sin(a)]; }
+  function arcSweep(s) { var w = normDeg(s.a1 - s.a0); return w === 0 ? 360 : w; }
+  /** 三點定圓（過 p1、pm、p2）；幾乎一直線回 null */
+  function circle3(p1, pm, p2) {
+    var ax = p1[0], ay = p1[1], bx = pm[0] - ax, by = pm[1] - ay, cx = p2[0] - ax, cy = p2[1] - ay;
+    var D = 2 * (bx * cy - by * cx);
+    if (Math.abs(D) < 1e-12 * (bx * bx + by * by + cx * cx + cy * cy)) return null;
+    var b2 = bx * bx + by * by, c2 = cx * cx + cy * cy, ux = (cy * b2 - by * c2) / D, uy = (bx * c2 - cx * b2) / D;
+    return { c: [ax + ux, ay + uy], r: Math.sqrt(ux * ux + uy * uy), ccw: D > 0 };
+  }
+  /** 一段線用 f([x,y]) → [x,y] 換位置；ARC 用起點、中點、終點三點重新定圓，換完端點一定接得上 */
+  function mapSeg(s, f) {
+    var o = { id: s.id, layer: s.layer, src: s.src };
+    if (s.t === 'L') { o.t = 'L'; o.a = f(s.a); o.b = f(s.b); return o; }
+    if (s.t === 'C') {
+      var q = [f([s.c[0] + s.r, s.c[1]]), f([s.c[0], s.c[1] + s.r]), f([s.c[0] - s.r, s.c[1]])], cc = circle3(q[0], q[1], q[2]);
+      o.t = 'C'; o.c = cc ? cc.c : f(s.c); o.r = cc ? cc.r : s.r; return o;
+    }
+    var p1 = f(arcPt(s, s.a0)), pm = f(arcPt(s, s.a0 + arcSweep(s) / 2)), p2 = f(arcPt(s, s.a0 + arcSweep(s))), k = circle3(p1, pm, p2);
+    if (!k) { o.t = 'L'; o.a = p1; o.b = p2; return o; }
+    var d1 = Math.atan2(p1[1] - k.c[1], p1[0] - k.c[0]) * 180 / Math.PI, d2 = Math.atan2(p2[1] - k.c[1], p2[0] - k.c[0]) * 180 / Math.PI;
+    o.t = 'A'; o.c = k.c; o.r = k.r;
+    if (k.ccw) { o.a0 = normDeg(d1); o.a1 = normDeg(d2); } else { o.a0 = normDeg(d2); o.a1 = normDeg(d1); }   // 鏡射後方向反了
+    return o;
+  }
+  /**
+   * 讀 DXF（文字版）→ { ver, cp, units, layers:{名:{name,color,off,frozen,n:{L,A,C},other:{TEXT:5…}}}, segs:[{id,layer,t,…}], skipped:{型別:數} }
+   * 只取模型空間的 LINE、ARC、CIRCLE、LWPOLYLINE、POLYLINE（多段線拆成 LINE／ARC）；圖塊（INSERT）展開；文字、標註、填滿不取。
+   */
+  function parseDxf(input) {
+    var d = dxfText(input), L = d.text.split(/\r\n|\r|\n/), P = [];
+    for (var i = 0; i + 1 < L.length; i += 2) { var c = parseInt(L[i], 10); if (isNaN(c)) { i--; continue; } P.push([c, L[i + 1].replace(/\s+$/, '').replace(/^\s+/, '')]); }
+    var res = { ver: d.ver, verName: DXF_VER[d.ver] || d.ver || '？', cp: d.cp, units: null, layers: {}, segs: [], skipped: {} };
+    var blocks = {}, k = 0, sec = null, nid = 0;
+    function lay(n) { return res.layers[n] || (res.layers[n] = { name: n, color: 7, off: false, frozen: false, n: { L: 0, A: 0, C: 0 }, other: {} }); }
+    function readEnt() {   // P[k] 是 [0, 型別]；讀到下一個 0 為止
+      var e = { type: P[k][1], g: [] }; k++;
+      while (k < P.length && P[k][0] !== 0) { e.g.push(P[k]); k++; }
+      return e;
+    }
+    function gv(e, code, def) { for (var j = 0; j < e.g.length; j++) if (e.g[j][0] === code) return e.g[j][1]; return def; }
+    function gn(e, code, def) { var v = gv(e, code, null); return v === null ? def : parseFloat(v); }
+    function entsUntil(endType) {   // 讀一串實體（含 POLYLINE 的 VERTEX/SEQEND）
+      var out = [];
+      while (k < P.length && !(P[k][0] === 0 && (P[k][1] === endType || P[k][1] === 'ENDSEC'))) {
+        if (P[k][0] !== 0) { k++; continue; }
+        var e = readEnt();
+        if (e.type === 'POLYLINE') {
+          e.verts = [];
+          while (k < P.length && P[k][0] === 0 && P[k][1] === 'VERTEX') e.verts.push(readEnt());
+          if (k < P.length && P[k][0] === 0 && P[k][1] === 'SEQEND') readEnt();
+        }
+        out.push(e);
+      }
+      return out;
+    }
+    while (k < P.length) {
+      var p = P[k];
+      if (p[0] === 0 && p[1] === 'SECTION') { k++; sec = P[k] && P[k][0] === 2 ? P[k][1] : null; k++; continue; }
+      if (p[0] === 0 && p[1] === 'ENDSEC') { sec = null; k++; continue; }
+      if (sec === 'HEADER' && p[0] === 9 && p[1] === '$INSUNITS' && P[k + 1]) { res.units = parseInt(P[k + 1][1], 10); k += 2; continue; }
+      if (sec === 'TABLES' && p[0] === 0 && p[1] === 'LAYER') {
+        var le = readEnt(), nm = gv(le, 2, null);
+        if (nm !== null && nm !== 'LAYER') { var Lr = lay(nm), col = gn(le, 62, 7); Lr.color = Math.abs(col) || 7; Lr.off = col < 0; Lr.frozen = !!(gn(le, 70, 0) & 1); }
+        continue;
+      }
+      if (sec === 'BLOCKS' && p[0] === 0 && p[1] === 'BLOCK') {
+        var be = readEnt(), bn = gv(be, 2, '');
+        var list = entsUntil('ENDBLK');
+        if (k < P.length && P[k][1] === 'ENDBLK') readEnt();
+        blocks[bn] = { base: [gn(be, 10, 0), gn(be, 20, 0)], ents: list };
+        continue;
+      }
+      if (sec === 'ENTITIES' && p[0] === 0) { res.ents = (res.ents || []).concat(entsUntil('ENDSEC')); continue; }
+      k++;
+    }
+    var push = function (s, layer, src) {
+      s.id = nid++; s.layer = layer; s.src = src;
+      if (s.t === 'L' && Math.abs(s.a[0] - s.b[0]) < 1e-9 && Math.abs(s.a[1] - s.b[1]) < 1e-9) return;
+      lay(layer).n[s.t]++; res.segs.push(s);
+    };
+    function emit(e, f, layer0, depth, src) {   // f：區塊座標 → 世界座標（null = 不用換）
+      var layer = gv(e, 8, '0'); if (layer === '0' && layer0) layer = layer0;
+      if (gn(e, 67, 0) === 1) return;   // 配置（圖紙）空間
+      var flip = gn(e, 230, 1) < 0, fx = function (q) { return flip ? [-q[0], q[1]] : q; };
+      var add = function (s) { push(f ? mapSeg(s, f) : s, layer, src || e.type); };
+      var ocs = function (s) { if (!flip) return s; return mapSeg(s, function (q) { return [-q[0], q[1]]; }); };
+      if (e.type === 'LINE') add({ t: 'L', a: [gn(e, 10, 0), gn(e, 20, 0)], b: [gn(e, 11, 0), gn(e, 21, 0)] });
+      else if (e.type === 'ARC') add(ocs({ t: 'A', c: [gn(e, 10, 0), gn(e, 20, 0)], r: gn(e, 40, 0), a0: normDeg(gn(e, 50, 0)), a1: normDeg(gn(e, 51, 360)) }));
+      else if (e.type === 'CIRCLE') add(ocs({ t: 'C', c: [gn(e, 10, 0), gn(e, 20, 0)], r: gn(e, 40, 0) }));
+      else if (e.type === 'LWPOLYLINE' || e.type === 'POLYLINE') {
+        var vs = [], closed = !!(gn(e, 70, 0) & 1), is3d = e.type === 'POLYLINE' && !!(gn(e, 70, 0) & 8);
+        if (e.type === 'POLYLINE' && (gn(e, 70, 0) & 80)) { res.skipped['網格 POLYLINE'] = (res.skipped['網格 POLYLINE'] || 0) + 1; return; }
+        if (e.type === 'LWPOLYLINE') e.g.forEach(function (t) {
+          if (t[0] === 10) vs.push([parseFloat(t[1]), 0, 0]); else if (t[0] === 20 && vs.length) vs[vs.length - 1][1] = parseFloat(t[1]); else if (t[0] === 42 && vs.length) vs[vs.length - 1][2] = parseFloat(t[1]);
+        });
+        else e.verts.forEach(function (v) { if (gn(v, 70, 0) & 16) return; vs.push([gn(v, 10, 0), gn(v, 20, 0), gn(v, 42, 0)]); });
+        var segs = [];
+        for (var j = 0; j + 1 < vs.length + (closed ? 1 : 0); j++) {
+          var a = vs[j], b = vs[(j + 1) % vs.length];
+          segs.push(bulgeSeg([a[0], a[1]], [b[0], b[1]], a[2]));
+        }
+        segs.forEach(function (s) { add(is3d ? s : ocs(s)); });
+      } else if (e.type === 'INSERT') {
+        var b = blocks[gv(e, 2, '')]; if (!b || depth > 4) return;
+        var ins = fx([gn(e, 10, 0), gn(e, 20, 0)]), sx = gn(e, 41, 1), sy = gn(e, 42, 1), rot = gn(e, 50, 0) * Math.PI / 180;
+        if (flip) { sx = -sx; rot = -rot; }
+        var cr = Math.cos(rot), sr = Math.sin(rot);
+        var g = function (q) {
+          var x = (q[0] - b.base[0]) * sx, y = (q[1] - b.base[1]) * sy, w = [ins[0] + x * cr - y * sr, ins[1] + x * sr + y * cr];
+          return f ? f(w) : w;
+        };
+        b.ents.forEach(function (be2) { emit(be2, g, layer, depth + 1, 'INSERT ' + gv(e, 2, '')); });
+      } else {
+        if (e.type === 'SEQEND') return; var o = lay(layer).other; o[e.type] = (o[e.type] || 0) + 1;
+      }
+    }
+    (res.ents || []).forEach(function (e) { emit(e, null, null, 0, null); });
+    delete res.ents;
+    Object.keys(res.layers).forEach(function (n) { var x = res.layers[n]; if (!x.n.L && !x.n.A && !x.n.C && !Object.keys(x.other).length) delete res.layers[n]; });
+    return res;
+  }
+  var DXF_GOOD = [[/分割/, 3], [/邊界/, 3], [/宗地/, 2], [/用地範圍|徵收|征收|界線|範圍線/, 2], [/地籍|BOUND|PARCEL|LOT/i, 1]];
+  var DXF_BAD = /註記|文字|字|表|標題|圖框|框|座標|坐標|方格|格線|比例|尺寸|標註|引線|說明|圖例|DIM|TEXT|ANNO|TITLE|FRAME|GRID|DEFPOINTS|樁|拆除|中心線|等高|建物|房屋|temp/i;
+  /** 每個圖層打分數，分數最高的（同分都算）建議勾 */
+  function dxfSuggest(layers) {
+    var rows = Object.keys(layers).map(function (n) {
+      var x = layers[n], geo = x.n.L + x.n.A + x.n.C, sc = 0;
+      DXF_GOOD.forEach(function (g) { if (g[0].test(n)) sc = Math.max(sc, g[1]); });
+      if (DXF_BAD.test(n)) sc = Math.min(sc, 0) - 1;
+      if (!geo) sc = -9;
+      return { name: n, score: sc, geo: geo };
+    });
+    var top = Math.max.apply(null, rows.map(function (r) { return r.score; }).concat([0]));
+    var pick = {}; rows.forEach(function (r) { if (top >= 2 && r.score === top) pick[r.name] = true; });
+    return pick;
+  }
+  function segPts(s) { return s.t === 'L' ? [s.a, s.b] : s.t === 'C' ? [[s.c[0] + s.r, s.c[1]], [s.c[0] - s.r, s.c[1]]] : [arcPt(s, s.a0), arcPt(s, s.a0 + arcSweep(s))]; }
+  function median(a) { if (!a.length) return NaN; var b = a.slice().sort(function (p, q) { return p - q; }); return b[Math.floor(b.length / 2)]; }
+  /** 看坐標大小判斷：TM2 公尺、XY 寫反、公釐、或是局部坐標（要自己對位） */
+  function dxfFrame(segs) {
+    var xs = [], ys = [];
+    segs.forEach(function (s) { segPts(s).forEach(function (q) { xs.push(q[0]); ys.push(q[1]); }); });
+    var mx = median(xs), my = median(ys);
+    var isE = function (v) { return v > 140000 && v < 380000; }, isN = function (v) { return v > 2380000 && v < 2820000; };
+    var o = { kind: 'local', scale: 1, swap: false, mx: mx, my: my };
+    if (isE(mx) && isN(my)) o.kind = 'tm2';
+    else if (isN(mx) && isE(my)) { o.kind = 'tm2'; o.swap = true; }
+    else if (isE(mx / 1000) && isN(my / 1000)) { o.kind = 'tm2'; o.scale = 0.001; }
+    else if (isN(mx / 1000) && isE(my / 1000)) { o.kind = 'tm2'; o.scale = 0.001; o.swap = true; }
+    o.label = o.kind === 'local' ? '不是 TM2 坐標（局部坐標），要用「對位」放到地籍圖上' :
+      'TM2 坐標' + (o.scale !== 1 ? '（單位是公釐，已換成公尺）' : '') + (o.swap ? '（X、Y 寫反，已對調）' : '');
+    return o;
+  }
+  function frameFn(fr) {
+    if (fr.scale === 1 && !fr.swap) return null;
+    return function (q) { var x = q[0] * fr.scale, y = q[1] * fr.scale; return fr.swap ? [y, x] : [x, y]; };
+  }
+  function mapSegs(segs, f) { return f ? segs.map(function (s) { return mapSeg(s, f); }) : segs; }
+  /** 平移、旋轉（繞 pivot，不縮放） */
+  function placeFn(pl) {
+    if (!pl || (!pl.dx && !pl.dy && !pl.rot)) return null;
+    var c = Math.cos(pl.rot || 0), s = Math.sin(pl.rot || 0), px = pl.px || 0, py = pl.py || 0;
+    return function (q) { var x = q[0] - px, y = q[1] - py; return [px + x * c - y * s + (pl.dx || 0), py + x * s + y * c + (pl.dy || 0)]; };
+  }
+  /** 重複的線（例如「徵收範圍」跟「邊界線」畫兩次）只留一條；太短的不要 */
+  function dxfDedupe(segs) {
+    var seen = {}, out = [], dup = 0, tiny = 0, r = function (v) { return Math.round(v * 1000); };
+    segs.forEach(function (s) {
+      var key;
+      if (s.t === 'L') {
+        if (hypot(s.a[0] - s.b[0], s.a[1] - s.b[1]) < 0.001) { tiny++; return; }
+        var A = r(s.a[0]) + ',' + r(s.a[1]), B = r(s.b[0]) + ',' + r(s.b[1]);
+        key = 'L' + (A < B ? A + ';' + B : B + ';' + A);
+      } else if (s.t === 'A') {
+        var e = segPts(s);
+        key = 'A' + r(s.c[0]) + ',' + r(s.c[1]) + ',' + r(s.r) + ';' + r(e[0][0]) + ',' + r(e[0][1]) + ';' + r(e[1][0]) + ',' + r(e[1][1]);
+      } else key = 'C' + r(s.c[0]) + ',' + r(s.c[1]) + ',' + r(s.r);
+      if (seen[key]) { dup++; return; }
+      seen[key] = 1; out.push(s);
+    });
+    return { segs: out, dup: dup, tiny: tiny };
+  }
+  /** 圖上的點跟地籍點比：容許 tol 內算對上；回傳對上的點數、中位差、建議平移（中位數） */
+  function dxfHits(pts, ref, tol) {
+    var g = grid(ref.map(function (q) { return [q[1], q[0], q]; }), 10), hits = 0, dx = [], dy = [], ds = [], src = {};
+    var seen = {};
+    pts.forEach(function (p) {
+      var key = Math.round(p[0] * 100) + ',' + Math.round(p[1] * 100); if (seen[key]) return; seen[key] = 1;
+      var best = null, bd = tol;
+      eachNear(g, p[1], p[0], tol, function (q) { var dd = hypot(q[2][0] - p[0], q[2][1] - p[1]); if (dd < bd) { bd = dd; best = q[2]; } });
+      if (!best) return;
+      hits++; dx.push(best[0] - p[0]); dy.push(best[1] - p[1]); ds.push(bd);
+      if (best[2] != null) src[best[2]] = (src[best[2]] || 0) + 1;
+    });
+    return { hits: hits, n: Object.keys(seen).length, med: median(ds), dx: median(dx), dy: median(dy), src: src };
+  }
+  function dxfNum(v) {
+    var s = String(Math.round(v * 1e6) / 1e6);
+    if (/e/i.test(s)) s = v.toFixed(6);
+    return s.indexOf('.') < 0 ? s + '.0' : s;
+  }
+  /**
+   * 輸出 DXF2007（內網系統吃的格式）：一個圖層、只有 LINE 和 ARC（CIRCLE 拆成兩個半圓 ARC）。
+   * tpl = nas/dxf2007.js 的樣板；回傳字串（存檔時用 UTF-8、CRLF）
+   */
+  function writeDxf2007(segs, tpl, layer) {
+    tpl = tpl || (typeof self !== 'undefined' && self.DXF2007_TPL) || null;
+    if (!tpl) throw new Error('缺 DXF2007 樣板');
+    layer = layer || '邊界線';
+    var h = tpl.seed, ms = tpl.ms, out = [], nL = 0, nA = 0;
+    var pair = function (c, v) { out.push((c < 10 ? '  ' : c < 100 ? ' ' : '') + c + '\r\n' + v + '\r\n'); };
+    var head = function (type, sub) { pair(0, type); pair(5, (h++).toString(16).toUpperCase()); pair(330, ms); pair(100, 'AcDbEntity'); pair(8, layer); pair(100, sub); };
+    var arc = function (c, r, a0, a1) {
+      head('ARC', 'AcDbCircle'); pair(10, dxfNum(c[0])); pair(20, dxfNum(c[1])); pair(30, '0.0'); pair(40, dxfNum(r));
+      pair(100, 'AcDbArc'); pair(50, dxfNum(normDeg(a0))); pair(51, dxfNum(normDeg(a1))); nA++;
+    };
+    segs.forEach(function (s) {
+      if (s.t === 'L') {
+        head('LINE', 'AcDbLine'); pair(10, dxfNum(s.a[0])); pair(20, dxfNum(s.a[1])); pair(30, '0.0');
+        pair(11, dxfNum(s.b[0])); pair(21, dxfNum(s.b[1])); pair(31, '0.0'); nL++;
+      } else if (s.t === 'A') arc(s.c, s.r, s.a0, s.a1);
+      else if (s.t === 'C') { arc(s.c, s.r, 0, 180); arc(s.c, s.r, 180, 360); }
+    });
+    var text = tpl.text.replace('%%ENTITIES%%', function () { return out.join(''); }).replace('%%HANDSEED%%', h.toString(16).toUpperCase());
+    return { text: text, lines: nL, arcs: nA };
+  }
+
   return {
     decode: decode, isNum: isNum, isY: isY, isX: isX, coordStatus: coordStatus, baseName: baseName, extName: extName, fileName: fileName,
     sectionOf: sectionOf, unzip: unzip, expandZips: expandZips, zipStore: zipStore, crc32: crc32,
@@ -2197,6 +2468,8 @@
     codeAlias: codeAlias, parseGraphic: parseGraphic, parseCtlSurvey: parseCtlSurvey, matchCtlSurvey: matchCtlSurvey, SURVEY_CLS: SURVEY_CLS, graphicDatum: graphicDatum, buildGraphicLayer: buildGraphicLayer,
     parseParamInp: parseParamInp, parseCtlFix: parseCtlFix, sectionNums: sectionNums, sectionFromName: sectionFromName, sectionsFromPath: sectionsFromPath, pickParamFiles: pickParamFiles, GpsTransform: GpsTransform, checkParams: checkParams,
     parseParcelList: parseParcelList, parseD13: parseD13, buildRegistry: buildRegistry, parcelHistory: parcelHistory,
+    latLngToTm2: latLngToTm2, dxfText: dxfText, parseDxf: parseDxf, dxfSuggest: dxfSuggest, dxfFrame: dxfFrame, frameFn: frameFn, placeFn: placeFn,
+    mapSeg: mapSeg, mapSegs: mapSegs, segPts: segPts, bulgeSeg: bulgeSeg, dxfDedupe: dxfDedupe, dxfHits: dxfHits, writeDxf2007: writeDxf2007,
     SHEET_67: SHEET_67, ABOLISHED: ABOLISHED
   };
 });

@@ -251,3 +251,58 @@ function dbf(fields, rows) {
   assert.strictEqual(Core.buildGraphicLayer(g, 'TWD97').parcels[0].a, 100);
   console.log('清查、圖解 COA 測試通過');
 }
+
+// ── 分割套疊：DXF 讀寫 ──
+{
+  const T = require('../nas/dxf2007.js');
+  const P = (a) => a.map(([c, v]) => c + '\n' + v + '\n').join('');
+  const dxf = P([[0, 'SECTION'], [2, 'HEADER'], [9, '$ACADVER'], [1, 'AC1018'], [9, '$DWGCODEPAGE'], [3, 'ANSI_950'], [9, '$INSUNITS'], [70, 6], [0, 'ENDSEC'],
+    [0, 'SECTION'], [2, 'TABLES'], [0, 'TABLE'], [2, 'LAYER'], [0, 'LAYER'], [2, '分割線'], [70, 0], [62, 1], [0, 'LAYER'], [2, '文字註記'], [70, 0], [62, -3], [0, 'ENDTAB'], [0, 'ENDSEC'],
+    [0, 'SECTION'], [2, 'BLOCKS'], [0, 'BLOCK'], [8, '0'], [2, 'B1'], [10, 0], [20, 0], [0, 'LINE'], [8, '0'], [10, 0], [20, 0], [11, 1], [21, 0], [0, 'ENDBLK'], [0, 'ENDSEC'],
+    [0, 'SECTION'], [2, 'ENTITIES'],
+    [0, 'LINE'], [8, '分割線'], [10, 223500], [20, 2712500], [11, 223510], [21, 2712500],
+    [0, 'LWPOLYLINE'], [8, '分割線'], [90, 2], [70, 0], [10, 223510], [20, 2712500], [42, 1], [10, 223530], [20, 2712500],   // 凸度 1 = 半圓（逆時針，圓心 223520）
+    [0, 'ARC'], [8, '分割線'], [10, -223520], [20, 2712600], [40, 5], [50, 0], [51, 90], [210, 0], [220, 0], [230, -1],   // OCS 反向 → 鏡射
+    [0, 'INSERT'], [8, '分割線'], [2, 'B1'], [10, 223600], [20, 2712600], [41, 2], [42, 2], [50, 90],
+    [0, 'LINE'], [8, '分割線'], [10, 223510], [20, 2712500], [11, 223500], [21, 2712500],   // 重複（反方向）
+    [0, 'LINE'], [8, '分割線'], [67, 1], [10, 0], [20, 0], [11, 5], [21, 5],   // 圖紙空間，不要
+    [0, 'TEXT'], [8, '文字註記'], [10, 0], [20, 0], [1, 'A'],
+    [0, 'ENDSEC'], [0, 'EOF']]);
+  const r = Core.parseDxf(new Uint8Array(Buffer.from(dxf)));
+  assert.strictEqual(r.verName, '2004'); assert.strictEqual(r.units, 6);
+  assert.deepStrictEqual(Object.keys(r.layers).sort(), ['分割線', '文字註記']);
+  assert.strictEqual(r.layers['文字註記'].off, true); assert.strictEqual(r.layers['文字註記'].other.TEXT, 1);
+  assert.strictEqual(r.segs.length, 5);
+  const arc = r.segs[1]; assert.strictEqual(arc.t, 'A'); assert.deepStrictEqual(arc.c.map(v => +v.toFixed(6)), [223520, 2712500]); assert.strictEqual(+arc.r.toFixed(6), 10);
+  assert.deepStrictEqual([+arc.a0.toFixed(6), +arc.a1.toFixed(6)], [180, 0]);   // 凸度正 = 逆時針：180° 經過 270°（下面）到 0°
+  const m = r.segs[2]; assert.deepStrictEqual([m.c[0], m.a0, m.a1].map(v => +v.toFixed(6)), [223520, 90, 180]);   // 鏡射後 0~90 變 90~180
+  const ins = r.segs[3]; assert.deepStrictEqual([ins.a, ins.b].map(p => p.map(v => +v.toFixed(6))), [[223600, 2712600], [223600, 2712602]]);
+  assert.deepStrictEqual(Core.dxfSuggest(r.layers), { '分割線': true });
+  const dd = Core.dxfDedupe(r.segs); assert.strictEqual(dd.segs.length, 4); assert.strictEqual(dd.dup, 1);
+  // 坐標框架
+  assert.strictEqual(Core.dxfFrame(r.segs).kind, 'tm2');
+  const sw = Core.mapSegs(r.segs, p => [p[1], p[0]]), fr = Core.dxfFrame(sw); assert.strictEqual(fr.swap, true);
+  const back = Core.mapSegs(sw, Core.frameFn(fr)); assert.deepStrictEqual(back[1].c.map(v => +v.toFixed(6)), [223520, 2712500]);
+  assert.strictEqual(+back[1].a0.toFixed(6), 180);   // 對調兩次方向還是對的
+  assert.strictEqual(Core.dxfFrame(Core.mapSegs(r.segs, p => [p[0] * 1000, p[1] * 1000])).scale, 0.001);
+  assert.strictEqual(Core.dxfFrame(Core.mapSegs(r.segs, p => [p[0] - 223000, p[1] - 2712000])).kind, 'local');
+  // 平移、旋轉
+  const pf = Core.placeFn({ dx: 1, dy: 2, rot: Math.PI / 2, px: 223500, py: 2712500 });
+  assert.deepStrictEqual(pf([223510, 2712500]).map(v => +v.toFixed(6)), [223501, 2712512]);
+  // 輸出 DXF2007 再讀回來
+  const w = Core.writeDxf2007(dd.segs.concat([{ t: 'C', c: [1, 2], r: 3 }]), T);
+  assert.strictEqual(w.lines, 2); assert.strictEqual(w.arcs, 4);
+  assert.ok(w.text.indexOf('\r\n') > 0 && w.text.indexOf('AC1021') > 0 && w.text.indexOf('ANSI_950') > 0);
+  const rr = Core.parseDxf(w.text);
+  assert.deepStrictEqual(Object.keys(rr.layers), ['邊界線']); assert.strictEqual(rr.segs.length, 6);
+  assert.deepStrictEqual(rr.segs[1].c, [223520, 2712500]); assert.strictEqual(rr.segs[1].r, 10);
+  const seed = /\$HANDSEED\r\n  5\r\n([0-9A-F]+)/.exec(w.text)[1]; assert.strictEqual(parseInt(seed, 16), T.seed + 6);
+  // DWG、經緯度反算
+  assert.throws(() => Core.parseDxf(new Uint8Array(Buffer.from('AC1032\0\0\0'))), /DWG/);
+  const ll = Core.tm2ToLatLng(2712500, 223600), q = Core.latLngToTm2(ll[0], ll[1]);
+  assert.ok(Math.abs(q[0] - 2712500) < 0.02 && Math.abs(q[1] - 223600) < 0.02);
+  // 對點：容許 1 公尺內，回傳建議平移
+  const h = Core.dxfHits([[10, 10], [20, 20], [30, 30.1]], [[10.1, 10, 'A'], [20.1, 20, 'A'], [30.1, 30, 'B'], [500, 500, 'C']], 1);
+  assert.strictEqual(h.hits, 3); assert.strictEqual(+h.dx.toFixed(3), 0.1); assert.strictEqual(h.src.A, 2);
+  console.log('分割套疊 DXF 測試通過');
+}

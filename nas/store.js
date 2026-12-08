@@ -309,17 +309,13 @@
               var how = want ? '你指定 ' + want : dt.datum ? '自動判斷（跟旁邊數值區比：當 97 有 ' + dt.hit97 + ' 點對得上、當 67 有 ' + dt.hit67 + ' 點）' : '旁邊沒有數值區可以比，先當 TWD67';
               if (want && dt.datum && want !== dt.datum) report.push(['warn', g.section + '：你指定 ' + want + '，但跟旁邊數值區比起來比較像 ' + dt.datum + '（' + dt.hit97 + ' 比 ' + dt.hit67 + '），請確認']);
               var T = null;
+              var tsec = null;
               if (datum === 'TWD67') {   // 用最近的 67 段的轉換參數（比概略公式準約半公尺）
-                var c0 = Core.tm2ToLatLng((y0 + y1) / 2 - 210, (x0 + x1) / 2 + 828), best = null;
-                (S.index && S.index.sections || []).forEach(function (s) {
-                  if (!s.bbox || !S.trans[s.section]) return;
-                  var d = Math.hypot((s.bbox[0] + s.bbox[2]) / 2 - c0[0], (s.bbox[1] + s.bbox[3]) / 2 - c0[1]);
-                  if (!best || d < best.d) best = { s: s.section, d: d };
-                });
-                if (best) { T = S.trans[best.s]; how += '；用 ' + secName(best.s) + ' 的轉換參數換到 97'; }
+                tsec = nearest67(Core.tm2ToLatLng((y0 + y1) / 2 - 210, (x0 + x1) / 2 + 828));
+                if (tsec) { T = S.trans[tsec]; how += '；用 ' + secName(tsec) + ' 的轉換參數換到 97'; }
               }
               var layer = Core.buildGraphicLayer(g, datum, T);
-              layer.how = how; layer.at = Date.now(); layer.files = g.files;
+              layer.how = how; layer.tsec = tsec; layer.at = Date.now(); layer.files = g.files;
               report.push(['ok', secName(g.section) + '：' + layer.nLines + ' 條線、' + layer.parcels.length + ' 筆地號，坐標 ' + datum + '（' + how + '）' +
                 (layer.parcels.length ? '' : '；沒有地號資料（D2B 沒有段號地號），只能當底圖看')]);
               list = list.filter(function (x) { return x.section !== g.section; });
@@ -333,10 +329,136 @@
       });
     });
   }
+  /** 離這個經緯度最近的 67 段（有轉換參數的）→ 段代碼 */
+  function nearest67(c0) {
+    var best = null;
+    (S.index && S.index.sections || []).forEach(function (s) {
+      if (!s.bbox || !S.trans[s.section]) return;
+      var d = Math.hypot((s.bbox[0] + s.bbox[2]) / 2 - c0[0], (s.bbox[1] + s.bbox[3]) / 2 - c0[1]);
+      if (!best || d < best.d) best = { s: s.section, d: d };
+    });
+    return best ? best.s : null;
+  }
   function graphicData(sec) {
     S.graphic = S.graphic || {};
     if (S.graphic[sec]) return Promise.resolve(S.graphic[sec]);
     return readJson('底圖/圖解/' + sec + '.json').then(function (d) { S.graphic[sec] = d; return d; });
+  }
+  // ── 分割套疊：判斷工程圖是 67 還是 97、落在哪一段、輸出用哪個坐標 ──
+  function inv67(y, x) {   // 概略公式反算（沒有轉換參數時才用）
+    var q = [y + 248.6, x - 807.8];
+    for (var i = 0; i < 4; i++) { var r = Core.twd67to97(q[0], q[1]); q = [q[0] + y - r[0], q[1] + x - r[1]]; }
+    return q;
+  }
+  function llBox(b, pad) { var a = Core.tm2ToLatLng(b[1] - pad, b[0] - pad), c = Core.tm2ToLatLng(b[3] + pad, b[2] + pad); return [a[0], a[1], c[0], c[1]]; }
+  function boxHit(a, b) { return !(a[0] > b[2] || b[0] > a[2] || a[1] > b[3] || b[1] > a[3]); }
+  /**
+   * body: { pts: [[E,N]…]（圖上端點，已換成公尺）, datum: 'auto'|'TWD97'|'TWD67' }
+   * 回傳 { src, why, h97, h67, area, out, tsec, to97(p), from97(p), toOut(p)|null, refs:[[E,N]…]（97，對位吸附用）, shift:[dx,dy]|null }
+   */
+  function splitAnalyze(body) {
+    var pts = body.pts || [], ref97 = [], ref67 = [], gInfo = {};
+    if (!pts.length) return Promise.reject(new Error('圖上沒有線'));
+    var bb = [Infinity, Infinity, -Infinity, -Infinity];
+    pts.forEach(function (p) { bb[0] = Math.min(bb[0], p[0]); bb[1] = Math.min(bb[1], p[1]); bb[2] = Math.max(bb[2], p[0]); bb[3] = Math.max(bb[3], p[1]); });
+    var b97 = llBox(bb, 300), b67 = llBox([bb[0] + 780, bb[1] - 260, bb[2] + 880, bb[3] - 160], 300);
+    var near = function (box) { return boxHit(box, b97) || boxHit(box, b67); };
+    return loadBase().then(graphicList).then(function (glist) {
+      var secs = (S.index.sections || []).filter(function (s) { return s.bbox && near(s.bbox); });
+      var gs = glist.filter(function (g) { return g.bbox && near(g.bbox); });
+      return Promise.all(secs.map(function (s) { return readCoa(s.section).then(function (c) { return { s: s, c: c }; }, function () { return null; }); }))
+        .then(function (cs) {
+          return Promise.all(gs.map(function (g) { return graphicData(g.section).then(function (d) { return { g: g, d: d }; }, function () { return null; }); }))
+            .then(function (gd) { return [cs, gd]; });
+        });
+    }).then(function (a) {
+      a[0].forEach(function (x) {
+        if (!x) return;
+        var sec = x.s.section;
+        Object.keys(x.c).forEach(function (k) { var v = x.c[k]; ref97.push([v[1], v[0], sec]); if (v.length >= 4) ref67.push([v[3], v[2], sec]); });
+      });
+      a[1].forEach(function (x) {
+        if (!x) return;
+        var d = x.d, sec = 'G:' + x.g.section, L = d.lines || [], seen = {};
+        var tsec = d.datum === 'TWD67' ? (d.tsec || nearest67([(x.g.bbox[0] + x.g.bbox[2]) / 2, (x.g.bbox[1] + x.g.bbox[3]) / 2])) : null;
+        gInfo[sec] = { tsec: tsec, datum: d.datum, section: x.g.section };
+        var T = tsec ? S.trans[tsec] : null;
+        for (var i = 0; i + 1 < L.length; i += 2) {
+          var key = L[i] + ',' + L[i + 1]; if (seen[key]) continue; seen[key] = 1;
+          var q = Core.latLngToTm2(L[i], L[i + 1]);
+          ref97.push([q[1], q[0], sec]);
+          if (d.datum === 'TWD67') { var r = T ? T.inverse(q[0], q[1]) : inv67(q[0], q[1]); ref67.push([r[1], r[0], sec]); }
+        }
+      });
+      var h97 = Core.dxfHits(pts, ref97, 1.0), h67 = Core.dxfHits(pts, ref67, 1.0);
+      var want = body.datum && body.datum !== 'auto' ? body.datum : null, src, why, warn = [];
+      var mx = Math.max(h97.hits, h67.hits), mn = Math.min(h97.hits, h67.hits);
+      var cE = (bb[0] + bb[2]) / 2, cN = (bb[1] + bb[3]) / 2;
+      var inside = function (N, E) {
+        var l = Core.tm2ToLatLng(N, E), box = [l[0], l[1], l[0], l[1]];
+        return (S.index.sections || []).some(function (s) { return s.bbox && boxHit(s.bbox, box); });
+      };
+      if (want) {
+        src = want; why = '你指定 ' + want;
+        if (mx >= 3 && mx >= 2 * mn && (h97.hits >= h67.hits ? 'TWD97' : 'TWD67') !== want) warn.push('你指定 ' + want + '，但圖上的點比較像 ' + (h97.hits >= h67.hits ? 'TWD97' : 'TWD67') + '（當 97 對上 ' + h97.hits + ' 點、當 67 對上 ' + h67.hits + ' 點），請看預覽確認');
+      } else if (mx >= 3 && mx >= 2 * mn) {
+        src = h97.hits >= h67.hits ? 'TWD97' : 'TWD67';
+        why = '自動判斷：圖上 ' + h97.n + ' 個端點，當 97 跟地籍點對上 ' + h97.hits + ' 點、當 67 對上 ' + h67.hits + ' 點';
+      } else {
+        var c67 = Core.twd67to97(cN, cE), i97 = inside(cN, cE), i67 = inside(c67[0], c67[1]);
+        src = i67 && !i97 ? 'TWD67' : 'TWD97';
+        why = '圖上的點跟地籍點對不太上（當 97：' + h97.hits + ' 點、當 67：' + h67.hits + ' 點），' + (i67 !== i97 ? '照位置猜是 ' + src : '先當 ' + src) + '，請看預覽確認';
+        warn.push('坐標系統是猜的，請在預覽上確認位置；不對就在上面改成 TWD97／TWD67');
+      }
+      var h = src === 'TWD97' ? h97 : h67, top = null;
+      Object.keys(h.src).forEach(function (k) { if (!top || h.src[k] > h.src[top]) top = k; });
+      var c97 = src === 'TWD97' ? [cN, cE] : Core.twd67to97(cN, cE);
+      if (!top) {   // 沒對上任何點：看中心落在哪一段（數值段優先、範圍小的優先）
+        var l = Core.tm2ToLatLng(c97[0], c97[1]), box = [l[0], l[1], l[0], l[1]], area = function (b) { return (b[2] - b[0]) * (b[3] - b[1]); };
+        var cand = (S.index.sections || []).filter(function (s) { return s.bbox && boxHit(s.bbox, box); }).sort(function (p, q) { return area(p.bbox) - area(q.bbox); });
+        if (cand.length) top = cand[0].section;
+        else a[1].forEach(function (x) { if (x && !top && boxHit(x.g.bbox, box)) top = 'G:' + x.g.section; });
+      }
+      var ar = null, tsec = null;
+      if (top && top.indexOf('G:') === 0) { ar = { kind: 'graphic', sec: gInfo[top].section, name: secName(gInfo[top].section) + '（圖解區）' }; tsec = gInfo[top].tsec; }
+      else if (top) {
+        var se = (S.index.sections || []).filter(function (s) { return s.section === top; })[0];
+        ar = { kind: se && se.datum === 'TWD67' ? 'num67' : 'num97', sec: top, name: secName(top) + (se && se.datum === 'TWD67' ? '（67 數值區）' : '（97 數值區）') };
+        if (ar.kind === 'num67') tsec = top;
+      }
+      var out = ar ? (ar.kind === 'num97' ? 'TWD97' : 'TWD67') : src;
+      if (!tsec && (src === 'TWD67' || out === 'TWD67')) tsec = nearest67(Core.tm2ToLatLng(c97[0], c97[1]));
+      var T = tsec ? S.trans[tsec] : null;
+      if ((src === 'TWD67' || out === 'TWD67') && !T) warn.push('附近沒有 67 段的轉換參數，67／97 用概略公式換（誤差約半公尺）');
+      var a97 = T ? function (p) { var q = T.apply(p[1], p[0]); return [q[1], q[0]]; } : function (p) { var q = Core.twd67to97(p[1], p[0]); return [q[1], q[0]]; };
+      var a67 = T ? function (p) { var q = T.inverse(p[1], p[0]); return [q[1], q[0]]; } : function (p) { var q = inv67(p[1], p[0]); return [q[1], q[0]]; };
+      var id = function (p) { return p; };
+      var to97 = src === 'TWD97' ? id : a97, from97 = src === 'TWD97' ? id : a67;
+      var toOut = src === out ? null : out === 'TWD97' ? a97 : a67;
+      var lo = to97([bb[0], bb[1]]), hi = to97([bb[2], bb[3]]);
+      var refs = ref97.filter(function (r) { return r[0] > lo[0] - 150 && r[0] < hi[0] + 150 && r[1] > lo[1] - 150 && r[1] < hi[1] + 150; }).map(function (r) { return [r[0], r[1]]; });
+      var shift = h.hits >= 3 && Math.hypot(h.dx, h.dy) >= 0.005 ? [h.dx, h.dy] : null;
+      return { src: src, why: why, warn: warn, h97: h97, h67: h67, area: ar, out: out, tsec: tsec, tname: tsec ? secName(tsec) : '',
+        to97: to97, from97: from97, toOut: toOut, refs: refs, shift: shift, hits: h };
+    });
+  }
+  function safeName(s) { return String(s).replace(/[\\/:*?"<>|]/g, '_').slice(0, 60); }
+  /** 存一筆分割套疊紀錄：原檔、輸出檔、紀錄.json */
+  function splitSave(body) {
+    var id = stamp(new Date()) + '_' + safeName(Core.baseName ? Core.baseName(body.srcName) : body.srcName), dir = '分割套疊/' + id + '/';
+    var meta = Object.assign({}, body.meta || {}, { id: id, at: Date.now(), srcName: body.srcName, outName: body.outName });
+    return write(dir + safeName(body.srcName), body.srcBytes)
+      .then(function () { return write(dir + safeName(body.outName), body.outText); })
+      .then(function () { return writeJson(dir + '紀錄.json', meta); }).then(function () { return meta; });
+  }
+  function splitList() {
+    return listDirs('分割套疊').then(function (names) {
+      names.sort().reverse();
+      return Promise.all(names.slice(0, 40).map(function (n) { return readJson('分割套疊/' + n + '/紀錄.json').catch(function () { return null; }); }));
+    }).then(function (a) { return a.filter(Boolean); });
+  }
+  function splitGet(body) {
+    return readBytes('分割套疊/' + body.id + '/' + safeName(body.file)).then(function (u8) { download(body.file, u8, 'application/dxf'); return { ok: true }; });
   }
   function rebuildFromSaved(progress) {
     return dirOf('底圖/數值原始檔').then(function (d) { return walk(d, '', function (p) { return /\.(coa|bnp|par|ctl|zip)$/i.test(p); }); },
@@ -839,6 +961,10 @@
     if (path === '/api/ctlsurvey/clear') return dirOf('底圖').then(function (d) { return d.removeEntry('圖根清查.json'); }).catch(function () {}).then(applySurvey).then(function () { return { ok: true }; });
     if (path === '/api/graphic/upload') return loadCfg().then(function () { return uploadGraphic(body); });
     if (path === '/api/graphic/list') return graphicList();
+    if (path === '/api/split/analyze') return loadCfg().then(function () { return splitAnalyze(body); });
+    if (path === '/api/split/save') return splitSave(body);
+    if (path === '/api/split/list') return splitList();
+    if (path === '/api/split/get') return splitGet(body);
     if ((m = /^\/api\/graphic\/([A-Z]{2}\d{4})$/i.exec(path))) return graphicData(m[1].toUpperCase());
     if (path === '/api/graphic/delete') {
       return graphicList().then(function (list) {

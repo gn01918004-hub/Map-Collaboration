@@ -135,6 +135,39 @@
           <button id="wbCheck" class="go">檢查</button></div>
         <div id="wbOut"></div>
       </div>
+      <div class="card">
+        <h3>③ 分割套疊：工程單位的 DXF → 內網用的分割圖</h3>
+        <p class="small">丟工程單位給的 DXF，系統挑出分割線、判斷 67／97、放到地籍圖上給你看；位置不對可以平移或對位，確認後輸出
+        <b>DXF2007（只有一個圖層「邊界線」，只有 LINE、ARC）</b>。97 數值區輸出 97 坐標；67 數值區和圖解區輸出 67 坐標。
+        DWG 請先用 CAD 另存成 DXF（或免費的 ODA File Converter 轉 ACAD2007 DXF）。</p>
+        <div class="row"><button id="spPick" class="pick">選 DXF 檔</button><span id="spFile" class="small"></span>
+          <input type="file" id="spInput" accept=".dxf,.dwg" hidden></div>
+        <div id="spBody" class="hidden">
+          <div id="spInfo" class="small"></div>
+          <div class="row"><label style="margin:0">圖的坐標</label>
+            <select id="spDatum" style="width:140px"><option value="auto">自動判斷</option><option value="TWD97">TWD97</option><option value="TWD67">TWD67</option></select>
+            <button id="spPhoto" class="ghost">🛰 套航照</button><button id="spFit" class="ghost">🔍 看整張</button></div>
+          <h4 class="sph">1. 要哪些圖層（打勾的會輸出）</h4>
+          <div id="spLayers" class="splayers"></div>
+          <h4 class="sph">2. 挑線</h4>
+          <div class="row"><button id="spBoxKeep" class="ghost">▭ 框選只留</button><button id="spBoxDrop" class="ghost">▭ 框選去掉</button><button id="spReset" class="ghost">全部加回</button></div>
+          <div class="small">也可以在地圖上直接點紅線：去掉／加回（灰色虛線＝不輸出）。</div>
+          <h4 class="sph">3. 位置</h4>
+          <div class="row sparrows">
+            <select id="spStep" style="width:96px"><option value="0.01">1 公分</option><option value="0.05">5 公分</option><option value="0.1" selected>10 公分</option><option value="0.5">50 公分</option><option value="1">1 公尺</option><option value="5">5 公尺</option><option value="20">20 公尺</option></select>
+            <button class="ghost" data-mv="-1,0">←</button><button class="ghost" data-mv="0,1">↑</button><button class="ghost" data-mv="0,-1">↓</button><button class="ghost" data-mv="1,0">→</button>
+            <button id="spZero" class="ghost">歸零</button></div>
+          <div id="spShift" class="small"></div>
+          <div class="row"><button id="spAlign" class="ghost">📍 對位（點圖上的點 → 點地籍點）</button><button id="spSug" class="ghost hidden"></button></div>
+          <div id="spAlignMsg" class="small"></div>
+          <h4 class="sph">4. 輸出</h4>
+          <div id="spSum" class="small"></div>
+          <div class="row"><input id="spOutName" style="flex:2"><button id="spOut" class="go">⬇ 輸出 DXF2007</button></div>
+          <div id="spOutMsg" class="small"></div>
+          <div class="row"><button id="spClose" class="ghost">✕ 清除預覽</button></div>
+        </div>
+        <details id="spHist"><summary>最近做過的分割套疊</summary><div id="spList" class="small"></div></details>
+      </div>
       <details class="help"><summary>規則</summary>
         <ul>
           <li>Q 開頭 → D20 補點（照你的補點清冊編號，坐標 2 公分內算同一點）；數字點號＋編碼 → D14 參考點（同資料轉換系統）。</li>
